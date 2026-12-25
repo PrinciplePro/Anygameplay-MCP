@@ -560,6 +560,7 @@ def build_target_warnings(hwnd: int, pid: int, include_ime: bool = True) -> tupl
     if target_elev is True and not self_elev:
         warnings.append({
             "code": "TARGET_ELEVATED_UIPI_BLOCK",
+            "severity": "warning",
             "message": (
                 "Target game is running as Administrator while game_pilot is not. "
                 "Windows UIPI will silently block SendInput; restart your MCP client elevated."
@@ -568,15 +569,28 @@ def build_target_warnings(hwnd: int, pid: int, include_ime: bool = True) -> tupl
         })
 
     ime = get_window_ime_info(hwnd)
-    if include_ime and (not ime["is_english"] or ime["ime_open"] is True):
-        warnings.append({
-            "code": "NON_ENGLISH_IME",
-            "message": (
-                "Non-English keyboard layout or open IME detected on target window. "
-                "ScanCode WASD/typing may be intercepted by candidate boxes; switch to ENG (Win+Space)."
-            ),
-            "details": ime,
-        })
+    if include_ime:
+        if ime["ime_open"] is True or (not ime["is_english"] and ime["ime_open"] is None):
+            warnings.append({
+                "code": "NON_ENGLISH_IME",
+                "severity": "warning",
+                "message": (
+                    "Open IME or non-English keyboard layout detected on target window. "
+                    "ScanCode WASD/typing may be intercepted by candidate boxes; switch to ENG (Win+Space)."
+                ),
+                "details": ime,
+            })
+        elif not ime["is_english"] and ime["ime_open"] is False:
+            warnings.append({
+                "code": "NON_ENGLISH_LAYOUT_SOFT",
+                "severity": "info",
+                "message": (
+                    "Non-English keyboard layout is in closed/ENG mode (ime_open=false). "
+                    "Note: Microsoft Pinyin's default Shift hotkey can accidentally toggle back to Chinese "
+                    "during sprint/Shift holds; a pure US-ENG layout is recommended."
+                ),
+                "details": ime,
+            })
 
     meta = {
         "elevated": target_elev,

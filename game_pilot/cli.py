@@ -22,7 +22,9 @@ from .input_engine import (
     run_actions,
     type_text,
 )
+from .montage import record_game
 from .server import serve_mcp
+from .timeline import run_game_play
 from .vision import VisionStore
 from .win32_api import (
     build_target_warnings,
@@ -117,6 +119,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_seq.add_argument("--no-snap", action="store_true")
     p_seq.add_argument("--settle-ms", type=int, default=200)
     p_seq.add_argument("--grid", action="store_true")
+
+    p_play = sub.add_parser("play", help="Run line DSL script or parallel JSON timeline with optional Montage")
+    p_play.add_argument("--script", default="", help="Inline DSL script text")
+    p_play.add_argument("--script-file", default="", help="Path to DSL script file")
+    p_play.add_argument("--timeline-json", default="", help="Parallel JSON timeline string")
+    p_play.add_argument("--fps", type=float, default=3.0)
+    p_play.add_argument("--max-frames", type=int, default=12)
+    p_play.add_argument("--no-montage", action="store_true")
+    p_play.add_argument("--save-mp4", action="store_true")
+    p_play.add_argument("--no-presence", action="store_true")
+    p_play.add_argument("--auto-release-dangling", action="store_true")
+
+    p_rec = sub.add_parser("record", help="Observe-only timed capture into timestamped Montage")
+    p_rec.add_argument("--seconds", type=float, default=3.0)
+    p_rec.add_argument("--fps", type=float, default=3.0)
+    p_rec.add_argument("--max-frames", type=int, default=12)
+    p_rec.add_argument("--save-mp4", action="store_true")
 
     sub.add_parser("release", help="Release all tracked held inputs")
     sub.add_parser("mcp", help="Start MCP stdio server")
@@ -284,6 +303,38 @@ def main(argv: Optional[list[str]] = None) -> int:
             if not args.no_snap:
                 time.sleep(max(0, min(3000, int(args.settle_ms))) / 1000.0)
                 res["snap"] = _snap_now(grid=args.grid)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        elif args.cmd == "play":
+            script_text = args.script
+            if args.script_file:
+                script_text = Path(args.script_file).read_text(encoding="utf-8")
+            res, _, _ = run_game_play(
+                args.target,
+                args.out_dir,
+                script=script_text,
+                timeline_json=args.timeline_json,
+                auto_focus=args.auto_focus,
+                resolve_point_fn=_resolve_point,
+                montage=not args.no_montage,
+                fps=args.fps,
+                max_frames=args.max_frames,
+                inline=False,
+                save_mp4=args.save_mp4,
+                use_presence=False if args.no_presence else None,
+                auto_release_dangling=args.auto_release_dangling,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        elif args.cmd == "record":
+            win = resolve_target(args.target)
+            res, _, _ = record_game(
+                win,
+                args.out_dir,
+                seconds=args.seconds,
+                fps=args.fps,
+                max_frames=args.max_frames,
+                inline=False,
+                save_mp4=args.save_mp4,
+            )
             print(json.dumps(res, ensure_ascii=False, indent=2))
         elif args.cmd == "release":
             print(json.dumps(release_all()))

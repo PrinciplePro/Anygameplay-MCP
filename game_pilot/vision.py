@@ -66,19 +66,25 @@ def draw_normalized_grid(img: Image.Image) -> Image.Image:
     return Image.alpha_composite(base, overlay).convert("RGB")
 
 
-def encode_inline_image(img: Image.Image, fmt: str = "webp", quality: int = 82) -> tuple[bytes, str]:
+def encode_compressed_image(img: Image.Image, fmt: str = "webp", quality: int = 82) -> tuple[bytes, str, str]:
+    """Encode an RGB image to (bytes, mime_type, file_ext)."""
     f = (fmt or "webp").strip().lower()
     q = max(30, min(100, int(quality or 82)))
     buf = io.BytesIO()
     if f in ("jpg", "jpeg"):
         img.convert("RGB").save(buf, format="JPEG", quality=q, optimize=True)
-        return buf.getvalue(), "image/jpeg"
+        return buf.getvalue(), "image/jpeg", "jpg"
     if f == "png":
         img.convert("RGB").save(buf, format="PNG", optimize=True)
-        return buf.getvalue(), "image/png"
-    # Default: webp (much smaller than PNG for LLM context)
+        return buf.getvalue(), "image/png", "png"
+    # Default: webp (much smaller than PNG for LLM context & path-only reads)
     img.convert("RGB").save(buf, format="WEBP", quality=q, method=4)
-    return buf.getvalue(), "image/webp"
+    return buf.getvalue(), "image/webp", "webp"
+
+
+def encode_inline_image(img: Image.Image, fmt: str = "webp", quality: int = 82) -> tuple[bytes, str]:
+    data, mime, _ = encode_compressed_image(img, fmt=fmt, quality=quality)
+    return data, mime
 
 
 class VisionStore:
@@ -271,9 +277,14 @@ class VisionStore:
         if grid:
             view_img = draw_normalized_grid(view_img)
 
-        view_name = "latest_crop.png" if active_box is not None else "latest_view.png"
-        view_file = self.out_dir / view_name
-        view_img.save(view_file, format="PNG")
+        # Always persist a lightweight compressed view on disk (even when inline=False),
+        # while latest_raw.png stays strictly lossless PNG for from_last_raw zooms.
+        encoded_bytes, mime_type, ext = encode_compressed_image(
+            view_img, fmt=inline_format, quality=inline_quality
+        )
+        view_stem = "latest_crop" if active_box is not None else "latest_view"
+        view_file = self.out_dir / f"{view_stem}.{ext}"
+        view_file.write_bytes(encoded_bytes)
 
         cap_id = self._next_id()
         rec = CaptureRecord(
@@ -299,12 +310,8 @@ class VisionStore:
                 break
             del self._records[oldest]
 
-        inline_bytes: Optional[bytes] = None
-        mime_type: Optional[str] = None
-        if inline:
-            inline_bytes, mime_type = encode_inline_image(
-                view_img, fmt=inline_format, quality=inline_quality
-            )
+        inline_bytes: Optional[bytes] = encoded_bytes if inline else None
+        inline_mime: Optional[str] = mime_type if inline else None
 
         l, t, cw, ch = rec.client_rect
         meta: dict[str, Any] = {
@@ -323,16 +330,18 @@ class VisionStore:
             "view_size": [view_img.width, view_img.height],
             "raw_path": rec.raw_path,
             "image_path": rec.image_path,
+            "view_bytes": len(encoded_bytes),
+            "view_mime": mime_type,
             "inline_sent": bool(inline_bytes),
             "inline_bytes": len(inline_bytes) if inline_bytes else 0,
-            "inline_mime": mime_type,
+            "inline_mime": inline_mime,
             "warnings": warnings,
         }
         if used_viewport:
             meta["viewport"] = used_viewport
         if saved_viewport:
             meta["defined_viewport"] = saved_viewport
-        return meta, inline_bytes, mime_type
+        return meta, inline_bytes, inline_mime
 
     def _validate_record(
         self,

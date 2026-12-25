@@ -10,8 +10,12 @@ import time
 from typing import Any, Optional
 
 from .capture import grab_game_frame
+from .debug_html import DebugHtmlLogger
 from .errors import PilotError
 from .input_engine import release_all, run_actions
+from .montage import record_game
+from .presence import get_presence_monitor
+from .timeline import run_game_play
 from .vision import VisionStore
 from .win32_api import (
     build_target_warnings,
@@ -77,6 +81,8 @@ def create_server(
         "default_backend": resolved_backend,
     }
     vision = VisionStore(resolved_out)
+    debug_log = DebugHtmlLogger()
+    presence = get_presence_monitor()
     mcp = _MCPServerClass("game-pilot")
 
     def _tgt(target: str) -> str:
@@ -391,14 +397,15 @@ def create_server(
             else:
                 raise PilotError("Provide either actions_json or op.", code="INVALID_INPUT")
 
-            res = run_actions(
-                _tgt(target),
-                actions,
-                resolve_point_fn=_resolve_point,
-                auto_focus=auto_focus,
-                default_scope=scope,
-                default_capture_id=capture_id,
-            )
+            with presence.session():
+                res = run_actions(
+                    _tgt(target),
+                    actions,
+                    resolve_point_fn=_resolve_point,
+                    auto_focus=auto_focus,
+                    default_scope=scope,
+                    default_capture_id=capture_id,
+                )
 
             # Check IME / elevation warnings if keyboard ops ran
             if res.get("uses_keyboard"):
@@ -414,16 +421,119 @@ def create_server(
                     inline=inline,
                 )
                 res["snap"] = meta
+                debug_log.log_call("game_act", {"op": op, "actions_json": actions_json, "after_snap": True}, res, image_bytes=inline_bytes, image_path=meta.get("image_path"))
                 return _make_content(res, inline_bytes, mime)
 
+            debug_log.log_call("game_act", {"op": op, "actions_json": actions_json}, res)
             return _make_content(res)
         except json.JSONDecodeError as exc:
-            return _make_content(
-                PilotError(f"Invalid JSON in actions_json: {exc}", code="INVALID_INPUT").to_dict()
-            )
+            err_d = PilotError(f"Invalid JSON in actions_json: {exc}", code="INVALID_INPUT").to_dict()
+            debug_log.log_call("game_act", {"actions_json": actions_json}, err_d)
+            return _make_content(err_d)
         except PilotError as exc:
             release_all()
-            return _make_content(exc.to_dict())
+            err_d = exc.to_dict()
+            debug_log.log_call("game_act", {"op": op, "actions_json": actions_json}, err_d)
+            return _make_content(err_d)
+
+    @mcp.tool()
+    def game_play(
+        script: str = "",
+        timeline_json: str = "",
+        target: str = "",
+        auto_focus: bool = False,
+        scope: str = "normalized",
+        capture_id: str = "",
+        montage: bool = True,
+        fps: float = 3.0,
+        max_frames: int = 12,
+        save_mp4: bool = False,
+        presence_guard: Optional[bool] = None,
+        auto_release_dangling: bool = False,
+        inline: Optional[bool] = None,
+    ) -> list[mcp_types.TextContent | mcp_types.ImageContent]:
+        """Run a sequential DSL script (line-based down/up/tap/hold/look/click/wait/shot) or a
+        strict parallel JSON timeline (t_ms batched SendInput, ups-before-downs) with optional
+        timestamped Montage capture. Does NOT overwrite game_snap's capture_id click frame.
+        """
+        use_inline = inline_default if inline is None else bool(inline)
+        try:
+            res, inline_bytes, mime = run_game_play(
+                _tgt(target),
+                resolved_out,
+                script=script,
+                timeline_json=timeline_json,
+                auto_focus=auto_focus,
+                resolve_point_fn=_resolve_point,
+                scope=scope,
+                capture_id=capture_id,
+                montage=montage,
+                fps=fps,
+                max_frames=max_frames,
+                max_width=inline_max_w,
+                fmt=inline_fmt_default,
+                quality=inline_quality_default,
+                inline=use_inline,
+                save_mp4=save_mp4,
+                use_presence=presence_guard,
+                auto_release_dangling=auto_release_dangling,
+            )
+            if res.get("uses_keyboard"):
+                warnings, _ = build_target_warnings(res["hwnd"], res["pid"], include_ime=True)
+                if warnings:
+                    res["warnings"] = warnings
+            debug_log.log_call(
+                "game_play",
+                {"script": script, "timeline_json": timeline_json, "montage": montage, "fps": fps},
+                res,
+                image_bytes=inline_bytes,
+                image_path=res.get("montage_path"),
+            )
+            return _make_content(res, inline_bytes, mime)
+        except PilotError as exc:
+            release_all()
+            err_d = exc.to_dict()
+            debug_log.log_call("game_play", {"script": script, "timeline_json": timeline_json}, err_d)
+            return _make_content(err_d)
+
+    @mcp.tool()
+    def game_record(
+        seconds: float = 3.0,
+        fps: float = 3.0,
+        max_frames: int = 12,
+        target: str = "",
+        save_mp4: bool = False,
+        inline: Optional[bool] = None,
+    ) -> list[mcp_types.TextContent | mcp_types.ImageContent]:
+        """Observe-only timed recording returning a timestamped Montage grid (+ optional MP4)."""
+        use_inline = inline_default if inline is None else bool(inline)
+        try:
+            win = resolve_target(_tgt(target))
+            meta, inline_bytes, mime = record_game(
+                win,
+                resolved_out,
+                seconds=seconds,
+                fps=fps,
+                max_frames=max_frames,
+                max_width=inline_max_w,
+                fmt=inline_fmt_default,
+                quality=inline_quality_default,
+                inline=use_inline,
+                save_mp4=save_mp4,
+            )
+            payload = {"ok": True, **meta}
+            debug_log.log_call(
+                "game_record",
+                {"seconds": seconds, "fps": fps, "max_frames": max_frames, "target": target},
+                payload,
+                image_bytes=inline_bytes,
+                image_path=meta.get("montage_path"),
+            )
+            return _make_content(payload, inline_bytes, mime)
+        except PilotError as exc:
+            err_d = exc.to_dict()
+            debug_log.log_call("game_record", {"seconds": seconds, "fps": fps}, err_d)
+            return _make_content(err_d)
 
     @mcp.tool()
     def game_stop() -> str:
@@ -431,8 +541,9 @@ def create_server(
         return _json_text({"ok": True, **release_all()})
 
     # Attach internals for tests / diagnostics without polluting MCP tool surface
-    mcp._game_pilot_vision = vision  # type: ignore[attr-defined]
-    mcp._game_pilot_state = state    # type: ignore[attr-defined]
+    mcp._game_pilot_vision = vision        # type: ignore[attr-defined]
+    mcp._game_pilot_state = state          # type: ignore[attr-defined]
+    mcp._game_pilot_debug_log = debug_log  # type: ignore[attr-defined]
     return mcp
 
 

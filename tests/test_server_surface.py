@@ -23,7 +23,7 @@ class TestServerSurface(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def test_registers_exactly_four_phase1_tools(self) -> None:
+    def test_registers_exact_six_phase2_tools(self) -> None:
         mcp = create_server(out_dir=self._tmp.name)
 
         async def _check():
@@ -31,7 +31,35 @@ class TestServerSurface(unittest.TestCase):
             return [t.name for t in tools]
 
         names = sorted(asyncio.run(_check()))
-        self.assertEqual(names, ["game_act", "game_snap", "game_stop", "game_target"])
+        self.assertEqual(
+            names,
+            ["game_act", "game_play", "game_record", "game_snap", "game_stop", "game_target"],
+        )
+
+    def test_ime_soft_hint_vs_strong_warning(self) -> None:
+        from game_pilot.win32_api import build_target_warnings
+
+        with (
+            patch("game_pilot.win32_api.is_current_process_elevated", return_value=False),
+            patch("game_pilot.win32_api.is_process_elevated", return_value=False),
+        ):
+            # Chinese layout with IME closed (ENG sub-mode) -> info soft hint
+            with patch(
+                "game_pilot.win32_api.get_window_ime_info",
+                return_value={"hkl": "0x08040804", "lang_id": "0x0804", "primary_lang": "0x04", "is_english": False, "ime_open": False},
+            ):
+                warnings, _ = build_target_warnings(1, 2, include_ime=True)
+                self.assertEqual(warnings[0]["code"], "NON_ENGLISH_LAYOUT_SOFT")
+                self.assertEqual(warnings[0]["severity"], "info")
+
+            # IME actively open -> strong warning
+            with patch(
+                "game_pilot.win32_api.get_window_ime_info",
+                return_value={"hkl": "0x08040804", "lang_id": "0x0804", "primary_lang": "0x04", "is_english": False, "ime_open": True},
+            ):
+                warnings2, _ = build_target_warnings(1, 2, include_ime=True)
+                self.assertEqual(warnings2[0]["code"], "NON_ENGLISH_IME")
+                self.assertEqual(warnings2[0]["severity"], "warning")
 
     def test_game_snap_inline_and_path_degradation(self) -> None:
         fake_win = {
@@ -71,8 +99,10 @@ class TestServerSurface(unittest.TestCase):
                 self.assertTrue(meta["ok"])
                 self.assertTrue(meta["inline_sent"])
                 self.assertEqual(meta["capture_id"], "cap_1")
+                self.assertTrue(meta["image_path"].endswith(".webp"))
+                self.assertTrue(meta["raw_path"].endswith("latest_raw.png"))
 
-            # Disabled: path-only -> [TextContent]
+            # Disabled: path-only -> [TextContent] with lightweight .webp view & lossless .png raw
             with patch.dict(os.environ, {"GAME_PILOT_INLINE_IMAGE": "0"}):
                 mcp_path = create_server(default_target="Cypher.exe", out_dir=self._tmp.name)
                 res2 = asyncio.run(mcp_path.call_tool("game_snap", {}))
@@ -82,6 +112,9 @@ class TestServerSurface(unittest.TestCase):
                 meta2 = json.loads(res2.content[0].text)
                 self.assertFalse(meta2["inline_sent"])
                 self.assertEqual(meta2["inline_bytes"], 0)
+                self.assertTrue(meta2["image_path"].endswith(".webp"))
+                self.assertGreater(meta2["view_bytes"], 100)
+                self.assertTrue(meta2["raw_path"].endswith("latest_raw.png"))
 
     def test_game_act_returns_structured_error_on_pilot_error(self) -> None:
         mcp = create_server(default_target="Cypher.exe", out_dir=self._tmp.name)
