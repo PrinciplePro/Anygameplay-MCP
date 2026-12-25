@@ -1,0 +1,12 @@
+.venv/
+.venv-wcu/
+__pycache__/
+*.py[cod]
+*$py.class
+captures/
+debug_logs/
+.debug/
+.pytest_cache/
+*.egg-info/
+dist/
+build/
